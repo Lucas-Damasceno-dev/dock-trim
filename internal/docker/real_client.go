@@ -3,7 +3,7 @@ package docker
 import (
 	"context"
 	"fmt"
-	"strings"
+	"regexp"
 	"time"
 
 	"github.com/docker/docker/api/types"
@@ -12,6 +12,27 @@ import (
 	"github.com/docker/docker/api/types/volume"
 	"github.com/docker/docker/client"
 )
+
+var anonVolumeRegex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// IsAnonymousVolume verifies if a volume identifier matches the 64-char hex format of anonymous volumes
+func IsAnonymousVolume(name string) bool {
+	return anonVolumeRegex.MatchString(name)
+}
+
+// ParseVolumeCreatedAt safely parses volume creation timestamps
+func ParseVolumeCreatedAt(createdAtStr string) time.Time {
+	if createdAtStr == "" {
+		return time.Time{}
+	}
+	if t, err := time.Parse(time.RFC3339Nano, createdAtStr); err == nil {
+		return t
+	}
+	if t, err := time.Parse(time.RFC3339, createdAtStr); err == nil {
+		return t
+	}
+	return time.Time{}
+}
 
 type RealClient struct {
 	cli *client.Client
@@ -66,7 +87,10 @@ func (r *RealClient) ListImages(ctx context.Context) ([]ImageSummary, error) {
 	}
 
 	// Also get containers to know which images are currently in use
-	containers, _ := r.cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := r.cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list containers for image usage: %w", err)
+	}
 	usedImageIDs := make(map[string]bool)
 	for _, c := range containers {
 		usedImageIDs[c.ImageID] = true
@@ -103,7 +127,10 @@ func (r *RealClient) ListVolumes(ctx context.Context) ([]VolumeSummary, error) {
 	}
 
 	// Inspect containers to check which volumes are mounted
-	containers, _ := r.cli.ContainerList(ctx, container.ListOptions{All: true})
+	containers, err := r.cli.ContainerList(ctx, container.ListOptions{All: true})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list containers for volume usage: %w", err)
+	}
 	usedVolumes := make(map[string]bool)
 	for _, c := range containers {
 		for _, m := range c.Mounts {
@@ -115,13 +142,12 @@ func (r *RealClient) ListVolumes(ctx context.Context) ([]VolumeSummary, error) {
 
 	var results []VolumeSummary
 	for _, v := range volList.Volumes {
-		isAnon := len(v.Name) == 64 && !strings.Contains(v.Name, "_") && !strings.Contains(v.Name, "-")
 		results = append(results, VolumeSummary{
 			Name:      v.Name,
 			Driver:    v.Driver,
-			CreatedAt: time.Now(), // Default fallback
+			CreatedAt: ParseVolumeCreatedAt(v.CreatedAt),
 			InUse:     usedVolumes[v.Name],
-			Anonymous: isAnon,
+			Anonymous: IsAnonymousVolume(v.Name),
 			Labels:    v.Labels,
 		})
 	}
@@ -133,18 +159,31 @@ func (r *RealClient) RemoveVolume(ctx context.Context, name string, force bool) 
 }
 
 func (r *RealClient) ListBuildCache(ctx context.Context) ([]BuildCacheSummary, error) {
-	report, err := r.cli.BuildCachePrune(ctx, types.BuildCachePruneOptions{
-		All: false,
-	})
+	du, err := r.cli.DiskUsage(ctx, types.DiskUsageOptions{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("failed to get disk usage for build cache: %w", err)
 	}
-	return []BuildCacheSummary{
-		{
-			ID:   "build-cache",
-			Size: int64(report.SpaceReclaimed),
-		},
-	}, nil
+
+	var results []BuildCacheSummary
+	for _, bc := range du.BuildCache {
+		if bc == nil {
+			continue
+		}
+		var lastUsed time.Time
+		if bc.LastUsedAt != nil {
+			lastUsed = *bc.LastUsedAt
+		}
+		results = append(results, BuildCacheSummary{
+			ID:         bc.ID,
+			Type:       bc.Type,
+			Size:       bc.Size,
+			Created:    bc.CreatedAt,
+			LastUsedAt: lastUsed,
+			InUse:      bc.InUse,
+			Shared:     bc.Shared,
+		})
+	}
+	return results, nil
 }
 
 func (r *RealClient) PruneBuildCache(ctx context.Context, keepDuration time.Duration, pruneAll bool) (int64, error) {
@@ -155,4 +194,11 @@ func (r *RealClient) PruneBuildCache(ctx context.Context, keepDuration time.Dura
 		return 0, err
 	}
 	return int64(report.SpaceReclaimed), nil
+}
+
+func (r *RealClient) Close() error {
+	if r.cli != nil {
+		return r.cli.Close()
+	}
+	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dustin/go-humanize"
@@ -27,6 +28,7 @@ type RemovedItem struct {
 }
 
 type Report struct {
+	mu                  sync.Mutex
 	StartTime           time.Time     `json:"start_time"`
 	Duration            time.Duration `json:"duration_ms"`
 	DryRun              bool          `json:"dry_run"`
@@ -40,6 +42,9 @@ type Report struct {
 }
 
 func (r *Report) AddItem(item RemovedItem) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.Items = append(r.Items, item)
 	r.TotalBytesReclaimed += item.Size
 
@@ -56,10 +61,16 @@ func (r *Report) AddItem(item RemovedItem) {
 }
 
 func (r *Report) AddError(err string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.Errors = append(r.Errors, err)
 }
 
 func (r *Report) RenderText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	var sb strings.Builder
 
 	mode := "EXECUTED"
@@ -103,6 +114,9 @@ func (r *Report) RenderText() string {
 }
 
 func (r *Report) RenderJSON() (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return "", err

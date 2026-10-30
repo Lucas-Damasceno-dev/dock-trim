@@ -83,23 +83,53 @@ func DefaultConfig() *Config {
 	}
 }
 
+// Validate checks if the configuration values are within acceptable bounds
+func (c *Config) Validate() error {
+	if c.Interval <= 0 {
+		return fmt.Errorf("invalid interval %v: interval must be positive", c.Interval)
+	}
+	if c.Containers.RemoveStoppedOlderThan < 0 {
+		return fmt.Errorf("invalid remove_stopped_older_than %v: duration cannot be negative", c.Containers.RemoveStoppedOlderThan)
+	}
+	if c.Images.RemoveUntaggedOlderThan < 0 {
+		return fmt.Errorf("invalid remove_untagged_older_than %v: duration cannot be negative", c.Images.RemoveUntaggedOlderThan)
+	}
+	if c.Images.KeepLatestN < 0 {
+		return fmt.Errorf("invalid keep_latest_n %d: count cannot be negative", c.Images.KeepLatestN)
+	}
+	if c.Volumes.RemoveUnusedOlderThan < 0 {
+		return fmt.Errorf("invalid remove_unused_older_than %v: duration cannot be negative", c.Volumes.RemoveUnusedOlderThan)
+	}
+	if c.BuildCache.KeepDuration < 0 {
+		return fmt.Errorf("invalid build_cache keep_duration %v: duration cannot be negative", c.BuildCache.KeepDuration)
+	}
+	if c.BuildCache.MaxCacheBytes < 0 {
+		return fmt.Errorf("invalid build_cache max_cache_bytes %d: bytes cannot be negative", c.BuildCache.MaxCacheBytes)
+	}
+	return nil
+}
+
 // LoadConfig reads YAML from filePath or returns defaults if empty
 func LoadConfig(filePath string) (*Config, error) {
 	cfg := DefaultConfig()
 	if filePath == "" {
-		return cfg, nil
+		return cfg, cfg.Validate()
 	}
 
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return cfg, nil
+			return cfg, cfg.Validate()
 		}
 		return nil, fmt.Errorf("failed to read config file: %w", err)
 	}
 
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("invalid YAML in %s: %w", filePath, err)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("config validation failed: %w", err)
 	}
 
 	return cfg, nil

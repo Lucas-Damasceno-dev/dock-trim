@@ -62,6 +62,7 @@ func newRunCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to connect to docker daemon: %w", err)
 			}
+			defer client.Close()
 
 			ctx := context.Background()
 			if err := client.Ping(ctx); err != nil {
@@ -111,6 +112,7 @@ func newDaemonCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("failed to connect to docker daemon: %w", err)
 			}
+			defer client.Close()
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

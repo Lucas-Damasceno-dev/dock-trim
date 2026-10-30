@@ -8,13 +8,14 @@
 
 ## ⚡ Recursos Principais
 
-- 🛡️ **Zero Destruição Acidental:** Modo `--dry-run` / `analyze` para simular bytes recuperáveis sem deletar recursos.
+- 🛡️ **Zero Destruição Acidental & Fail-Closed:** Modo `--dry-run` / `analyze` para simulação estritamente read-only (via `DiskUsage` sem prune); fail-closed imediato se a listagem de containers falhar para nunca podar ativos em uso.
 - 📦 **Regras de Retenção Granulares (`dock-trim.yaml`):**
-  - **Containers:** Filtros por tempo parado (`remove_stopped_older_than: 24h`), exit code (`remove_exited_non_zero`) e whitelist por nomes (`postgres`, `redis`, `k8s_*`) ou labels (`dock-trim.keep=true`).
-  - **Imagens:** Limpeza de camadas dangling (`<none>:<none>`), imagens untagged antigas e proteção por regex (`base-*`, `production*`).
-  - **Volumes:** Remoção seletiva de volumes anônimos órfãos sem tocar em volumes nomeados de banco (`*_data`, `*_db`).
-  - **BuildKit Cache:** Limpeza inteligente por idade ou cota máxima em bytes.
-- 🔄 **Modo Daemon:** Execução periódica em background (ex: a cada 6h) com desligamento gracioso (`SIGINT`/`SIGTERM`).
+  - **Containers:** Proteção de containers ativos e em transição (`running`, `paused`, `restarting`, `removing`). Filtros por tempo parado (`remove_stopped_older_than: 24h`), exit code (`remove_exited_non_zero`) e whitelist por nomes (`postgres`, `redis`, `k8s_*`) ou labels (`dock-trim.keep=true`).
+  - **Imagens:** Limpeza de camadas dangling (`<none>:<none>`), retenção das N mais recentes por repositório (`keep_latest_n`) e proteção por patterns glob com suporte a namespaces (`base-*`, `org/*`, `*/service:*`).
+  - **Volumes:** Identificação estrita de volumes anônimos via hash hexadecimal de 64 caracteres e timestamps reais RFC3339; preservação de volumes nomeados (`*_data`, `*_db`).
+  - **BuildKit Cache:** Limpeza inteligente por idade ou cota máxima em bytes, com inspeção não-destrutiva.
+- 🔒 **Concorrência & Robustez:** Thread-safe para agregação de relatórios (`sync.Mutex`), truncamento resiliente de IDs (`SafeShortID`) e validação estrita de configuração contra intervalos e durações negativos.
+- 🔄 **Modo Daemon:** Execução periódica em background (ex: a cada 6h) com desligamento gracioso (`SIGINT`/`SIGTERM`) e fechamento limpo do cliente Docker (`Close()`).
 - 📊 **Relatórios em Terminal & JSON:** Tabela formatada com tamanho humanizado (KB, MB, GB) e saída estruturada para pipelines CI/CD.
 
 ---

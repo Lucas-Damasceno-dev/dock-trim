@@ -85,3 +85,77 @@ images:
 		t.Errorf("unexpected exclude names: %v", loaded.Containers.ExcludeNames)
 	}
 }
+
+func TestVULN10_ConfigValidation(t *testing.T) {
+	// Base valid config
+	base := DefaultConfig()
+	if err := base.Validate(); err != nil {
+		t.Fatalf("default config should be valid: %v", err)
+	}
+
+	// Negative interval
+	c1 := DefaultConfig()
+	c1.Interval = -1 * time.Hour
+	if err := c1.Validate(); err == nil {
+		t.Errorf("expected error for negative interval")
+	}
+
+	// Zero interval
+	c2 := DefaultConfig()
+	c2.Interval = 0
+	if err := c2.Validate(); err == nil {
+		t.Errorf("expected error for zero interval")
+	}
+
+	// Negative remove_stopped_older_than
+	c3 := DefaultConfig()
+	c3.Containers.RemoveStoppedOlderThan = -5 * time.Minute
+	if err := c3.Validate(); err == nil {
+		t.Errorf("expected error for negative remove_stopped_older_than")
+	}
+
+	// Negative remove_untagged_older_than
+	c4 := DefaultConfig()
+	c4.Images.RemoveUntaggedOlderThan = -10 * time.Minute
+	if err := c4.Validate(); err == nil {
+		t.Errorf("expected error for negative remove_untagged_older_than")
+	}
+
+	// Negative keep_latest_n
+	c5 := DefaultConfig()
+	c5.Images.KeepLatestN = -1
+	if err := c5.Validate(); err == nil {
+		t.Errorf("expected error for negative keep_latest_n")
+	}
+
+	// Negative remove_unused_older_than
+	c6 := DefaultConfig()
+	c6.Volumes.RemoveUnusedOlderThan = -1 * time.Hour
+	if err := c6.Validate(); err == nil {
+		t.Errorf("expected error for negative remove_unused_older_than")
+	}
+
+	// Negative build_cache keep_duration
+	c7 := DefaultConfig()
+	c7.BuildCache.KeepDuration = -24 * time.Hour
+	if err := c7.Validate(); err == nil {
+		t.Errorf("expected error for negative keep_duration")
+	}
+
+	// Negative build_cache max_cache_bytes
+	c8 := DefaultConfig()
+	c8.BuildCache.MaxCacheBytes = -1024
+	if err := c8.Validate(); err == nil {
+		t.Errorf("expected error for negative max_cache_bytes")
+	}
+
+	// Ensure LoadConfig rejects invalid YAML
+	tmpDir := t.TempDir()
+	invalidYamlPath := filepath.Join(tmpDir, "invalid.yaml")
+	if err := os.WriteFile(invalidYamlPath, []byte("interval: -5m\n"), 0644); err != nil {
+		t.Fatalf("failed to write invalid yaml: %v", err)
+	}
+	if _, err := LoadConfig(invalidYamlPath); err == nil {
+		t.Errorf("expected LoadConfig to fail on invalid config")
+	}
+}

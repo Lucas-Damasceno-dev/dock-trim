@@ -62,4 +62,5 @@ type DockerClient interface {
 	RemoveVolume(ctx context.Context, name string, force bool) error
 	ListBuildCache(ctx context.Context) ([]BuildCacheSummary, error)
 	PruneBuildCache(ctx context.Context, keepDuration time.Duration, pruneAll bool) (int64, error)
+	Close() error
 }

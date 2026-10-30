@@ -10,6 +10,15 @@ import (
 	"github.com/Lucas-Damasceno-dev/dock-trim/internal/docker"
 )
 
+// SafeShortID removes "sha256:" prefix if present and bounds the length to min(12, len)
+func SafeShortID(id string) string {
+	clean := strings.TrimPrefix(id, "sha256:")
+	if len(clean) <= 12 {
+		return clean
+	}
+	return clean[:12]
+}
+
 type Engine struct {
 	client docker.DockerClient
 	cfg    *config.Config
@@ -40,7 +49,7 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (*Report, error) {
 			for _, c := range containers {
 				shouldRemove, reason := ShouldRemoveContainer(c, e.cfg.Containers, now)
 				if shouldRemove {
-					name := c.ID[:12]
+					name := SafeShortID(c.ID)
 					if len(c.Names) > 0 {
 						name = strings.TrimPrefix(c.Names[0], "/")
 					}
@@ -52,7 +61,7 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (*Report, error) {
 					}
 					report.AddItem(RemovedItem{
 						Type:   ActionContainer,
-						ID:     c.ID[:12],
+						ID:     SafeShortID(c.ID),
 						Name:   name,
 						Size:   c.SizeRw,
 						Reason: reason,
@@ -68,10 +77,11 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (*Report, error) {
 		if err != nil {
 			report.AddError(fmt.Sprintf("failed to list images: %v", err))
 		} else {
+			keepLatestIDs := ComputeKeepLatestImageIDs(images, e.cfg.Images.KeepLatestN)
 			for _, img := range images {
-				shouldRemove, reason := ShouldRemoveImage(img, e.cfg.Images, now)
+				shouldRemove, reason := ShouldRemoveImageWithKeepList(img, e.cfg.Images, now, keepLatestIDs)
 				if shouldRemove {
-					tag := img.ID[:12]
+					tag := SafeShortID(img.ID)
 					if len(img.RepoTags) > 0 {
 						tag = img.RepoTags[0]
 					}
@@ -83,7 +93,7 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (*Report, error) {
 					}
 					report.AddItem(RemovedItem{
 						Type:   ActionImage,
-						ID:     img.ID[:12],
+						ID:     SafeShortID(img.ID),
 						Name:   tag,
 						Size:   img.Size,
 						Reason: reason,
@@ -138,12 +148,14 @@ func (e *Engine) Run(ctx context.Context, dryRun bool) (*Report, error) {
 		} else {
 			// In dry-run mode, query build cache stats
 			cacheItems, err := e.client.ListBuildCache(ctx)
-			if err == nil {
+			if err != nil {
+				report.AddError(fmt.Sprintf("failed to list build cache: %v", err))
+			} else {
 				for _, item := range cacheItems {
 					if item.Size > 0 {
 						report.AddItem(RemovedItem{
 							Type:   ActionCache,
-							ID:     item.ID,
+							ID:     SafeShortID(item.ID),
 							Name:   "Build Cache (Estimated)",
 							Size:   item.Size,
 							Reason: "potential cache reclaim",

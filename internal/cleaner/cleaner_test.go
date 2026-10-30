@@ -2,6 +2,8 @@ package cleaner
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,6 +158,7 @@ func (m *MockDockerClient) ListBuildCache(ctx context.Context) ([]docker.BuildCa
 func (m *MockDockerClient) PruneBuildCache(ctx context.Context, keepDuration time.Duration, pruneAll bool) (int64, error) {
 	return m.cacheSize, nil
 }
+func (m *MockDockerClient) Close() error { return nil }
 
 func TestEngine_DryRunVsExecution(t *testing.T) {
 	now := time.Now()
@@ -227,5 +230,233 @@ func TestEngine_DryRunVsExecution(t *testing.T) {
 	renderedText := execReport.RenderText()
 	if len(renderedText) == 0 {
 		t.Errorf("rendered text report should not be empty")
+	}
+}
+
+func TestVULN03_ProtectRestartingAndRemovingContainers(t *testing.T) {
+	now := time.Now()
+	cfg := config.ContainersConfig{
+		Enabled:                true,
+		RemoveStoppedOlderThan: 1 * time.Hour,
+		RemoveExitedNonZero:    true,
+	}
+
+	states := []string{"restarting", "removing", "running", "paused"}
+	for _, state := range states {
+		c := docker.ContainerSummary{
+			ID:       "cnt-" + state,
+			Names:    []string{"/active-" + state},
+			State:    state,
+			Created:  now.Add(-24 * time.Hour),
+			ExitCode: 137,
+		}
+		shouldRemove, reason := ShouldRemoveContainer(c, cfg, now)
+		if shouldRemove {
+			t.Errorf("expected container in %s state to be protected, but got shouldRemove=true: %s", state, reason)
+		}
+	}
+}
+
+func TestVULN04_TaggedImagesNotRemovedByUntaggedRetention(t *testing.T) {
+	now := time.Now()
+	cfg := config.ImagesConfig{
+		Enabled:                 true,
+		RemoveDangling:          false,
+		RemoveUntaggedOlderThan: 24 * time.Hour,
+		KeepLatestN:             0,
+	}
+
+	taggedOld := docker.ImageSummary{
+		ID:       "sha256:1111222233334444",
+		RepoTags: []string{"myorg/production-app:v1.0.0"},
+		Dangling: false,
+		InUse:    false,
+		Created:  now.Add(-100 * time.Hour),
+	}
+
+	shouldRemove, reason := ShouldRemoveImage(taggedOld, cfg, now)
+	if shouldRemove {
+		t.Errorf("tagged image must not be removed by RemoveUntaggedOlderThan, got removed with reason: %s", reason)
+	}
+
+	// Dangling old should be removed
+	danglingOld := docker.ImageSummary{
+		ID:       "sha256:9999888877776666",
+		RepoTags: []string{"<none>:<none>"},
+		Dangling: true,
+		InUse:    false,
+		Created:  now.Add(-100 * time.Hour),
+	}
+	shouldRemove, _ = ShouldRemoveImage(danglingOld, cfg, now)
+	if !shouldRemove {
+		t.Errorf("dangling image older than retention threshold must be removed")
+	}
+}
+
+func TestVULN04_KeepLatestN(t *testing.T) {
+	now := time.Now()
+	cfg := config.ImagesConfig{
+		Enabled:     true,
+		KeepLatestN: 2,
+	}
+
+	images := []docker.ImageSummary{
+		{
+			ID:       "img-v3",
+			RepoTags: []string{"myorg/app:v3"},
+			Created:  now.Add(-1 * time.Hour),
+		},
+		{
+			ID:       "img-v2",
+			RepoTags: []string{"myorg/app:v2"},
+			Created:  now.Add(-2 * time.Hour),
+		},
+		{
+			ID:       "img-v1",
+			RepoTags: []string{"myorg/app:v1"},
+			Created:  now.Add(-3 * time.Hour),
+		},
+		{
+			ID:       "img-v0",
+			RepoTags: []string{"myorg/app:v0"},
+			Created:  now.Add(-4 * time.Hour),
+		},
+	}
+
+	keepIDs := ComputeKeepLatestImageIDs(images, cfg.KeepLatestN)
+	if !keepIDs["img-v3"] || !keepIDs["img-v2"] {
+		t.Errorf("expected latest 2 images to be kept: v3 and v2")
+	}
+	if keepIDs["img-v1"] || keepIDs["img-v0"] {
+		t.Errorf("expected older images v1 and v0 not to be in keep list")
+	}
+
+	// Test decision with ShouldRemoveImageWithKeepList
+	rmV3, _ := ShouldRemoveImageWithKeepList(images[0], cfg, now, keepIDs)
+	if rmV3 {
+		t.Errorf("img-v3 should be kept by KeepLatestN")
+	}
+	rmV1, reasonV1 := ShouldRemoveImageWithKeepList(images[2], cfg, now, keepIDs)
+	if !rmV1 {
+		t.Errorf("img-v1 should be removed by KeepLatestN, reason: %s", reasonV1)
+	}
+}
+
+func TestVULN07_SafeShortID_NoPanicOnShortOrSha256(t *testing.T) {
+	cases := []struct {
+		input    string
+		expected string
+	}{
+		{"", ""},
+		{"a", "a"},
+		{"c1", "c1"},
+		{"123456789012", "123456789012"},
+		{"123456789012345", "123456789012"},
+		{"sha256:719876543210abcd", "719876543210"},
+		{"sha256:short", "short"},
+	}
+
+	for _, c := range cases {
+		actual := SafeShortID(c.input)
+		if actual != c.expected {
+			t.Errorf("SafeShortID(%q) = %q, expected %q", c.input, actual, c.expected)
+		}
+	}
+
+	// Ensure Engine.Run does not panic on very short IDs
+	mock := &MockDockerClient{
+		containers: []docker.ContainerSummary{
+			{
+				ID:      "c",
+				State:   "exited",
+				Created: time.Now().Add(-50 * time.Hour),
+			},
+		},
+		images: []docker.ImageSummary{
+			{
+				ID:       "i",
+				Dangling: true,
+				Created:  time.Now().Add(-50 * time.Hour),
+			},
+		},
+	}
+	cfg := config.DefaultConfig()
+	engine := NewEngine(mock, cfg)
+	report, err := engine.Run(context.Background(), true)
+	if err != nil {
+		t.Fatalf("engine run failed on short IDs: %v", err)
+	}
+	if len(report.Items) < 2 {
+		t.Errorf("expected at least 2 items processed without panic, got %d", len(report.Items))
+	}
+}
+
+func TestVULN08_MatchPattern_RepositoryNamespaces(t *testing.T) {
+	cases := []struct {
+		pattern string
+		value   string
+		matched bool
+	}{
+		{"org/*", "org/myapp:latest", true},
+		{"*/service:*", "ghcr.io/myteam/service:v1.2", true},
+		{"base-*", "base-alpine:3.18", true},
+		{"base-*", "myorg/base-alpine:3.18", true},
+		{"production*", "production:latest", true},
+		{"production*", "myorg/production-api:1.0", true},
+		{"postgres", "postgres", true},
+		{"postgres", "db_postgres", true},
+		{"redis", "memcached", false},
+	}
+
+	for _, c := range cases {
+		result := MatchPattern(c.pattern, c.value)
+		if result != c.matched {
+			t.Errorf("MatchPattern(%q, %q) = %v, expected %v", c.pattern, c.value, result, c.matched)
+		}
+	}
+}
+
+func TestVULN09_Report_ConcurrencyRace(t *testing.T) {
+	report := &Report{
+		StartTime: time.Now(),
+		DryRun:    false,
+	}
+
+	var wg sync.WaitGroup
+	workers := 100
+
+	for i := 0; i < workers; i++ {
+		wg.Add(2)
+		go func(idx int) {
+			defer wg.Done()
+			report.AddItem(RemovedItem{
+				Type:   ActionContainer,
+				ID:     SafeShortID(fmt.Sprintf("container-%d", idx)),
+				Name:   fmt.Sprintf("worker-%d", idx),
+				Size:   1024,
+				Reason: "test concurrent add",
+			})
+		}(i)
+
+		go func(idx int) {
+			defer wg.Done()
+			report.AddError(fmt.Sprintf("error-%d", idx))
+		}(i)
+	}
+
+	wg.Wait()
+
+	if len(report.Items) != workers {
+		t.Errorf("expected %d items, got %d", workers, len(report.Items))
+	}
+	if len(report.Errors) != workers {
+		t.Errorf("expected %d errors, got %d", workers, len(report.Errors))
+	}
+
+	// Ensure RenderText and RenderJSON are safe to call
+	_ = report.RenderText()
+	jsonOut, err := report.RenderJSON()
+	if err != nil || len(jsonOut) == 0 {
+		t.Errorf("expected RenderJSON to succeed, got %v", err)
 	}
 }
